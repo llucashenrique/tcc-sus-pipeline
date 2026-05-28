@@ -5,3 +5,17 @@ __pycache__/
 .ipynb_checkpoints/
 *.dbf
 *.dbc
+
+# Credenciais — NUNCA commitar
+.env
+airflow/.env
+
+# Logs do Airflow
+airflow/logs/
+airflow/plugins/
+airflow/config/
+
+# Dados gerados (grandes demais para git)
+data/
+outputs/mapas/
+outputs/graficos/
