@@ -19,3 +19,4 @@ airflow/config/
 data/
 outputs/mapas/
 outputs/graficos/
+logs/
