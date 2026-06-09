@@ -1,7 +1,7 @@
 """
 bronze_to_silver.py
 Pipeline Bronze → Silver para dados do SIH/DATASUS.
-Suporta múltiplos arquivos (meses/anos) em uma única execução.
+Processa todos os estados e anos disponíveis automaticamente.
 """
 
 import sys
@@ -14,7 +14,6 @@ from pyspark.sql import SparkSession, DataFrame
 from pyspark.sql import functions as F
 from pyspark.sql.types import IntegerType, FloatType
 
-# ─── Logging ────────────────────────────────────────────────────────────────
 os.makedirs("logs", exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
@@ -26,7 +25,6 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
-# ─── Lista ICSAP — Portaria MS nº 221/2008 ──────────────────────────────────
 ICSAP_CIDS = {
     'A33','A34','A35','A36','A37','A80','B06','B16','B26','G00','A17',
     'A00','A01','A02','A03','A04','A05','A06','A07','A08','A09',
@@ -49,9 +47,9 @@ ICSAP_CIDS = {
     'K25','K26','K27','K28',
 }
 
-DATA_MIN     = "2018-01-01"
-DATA_MAX     = datetime.today().strftime("%Y-%m-%d")
-IDADE_MAX    = 130
+DATA_MIN      = "2018-01-01"
+DATA_MAX      = datetime.today().strftime("%Y-%m-%d")
+IDADE_MAX     = 130
 DIAS_PERM_MAX = 365
 
 
@@ -59,31 +57,29 @@ def create_spark_session() -> SparkSession:
     return SparkSession.builder \
         .appName("tcc-sus-bronze-to-silver") \
         .master("local[*]") \
-        .config("spark.driver.memory", "4g") \
+        .config("spark.driver.memory", "6g") \
+        .config("spark.sql.shuffle.partitions", "8") \
         .config("spark.sql.legacy.timeParserPolicy", "LEGACY") \
         .getOrCreate()
 
 
-def descobrir_arquivos_bronze(pysus_path: str, estado: str, ano: int) -> list:
-    """Descobre todos os arquivos parquet disponíveis para o estado/ano."""
-    padrao = os.path.join(pysus_path, f"RD{estado}{str(ano)[2:]}*.parquet")
+def descobrir_todos_arquivos(pysus_path: str) -> list:
+    """Descobre todos os arquivos Bronze disponíveis."""
+    padrao  = os.path.join(pysus_path, "RD*.parquet")
     arquivos = sorted(glob.glob(padrao))
-    log.info(f"Arquivos encontrados para {estado}/{ano}: {len(arquivos)}")
+
+    # Agrupa por estado para log informativo
+    estados = {}
     for arq in arquivos:
-        log.info(f"  {os.path.basename(arq)}")
+        estado = os.path.basename(arq)[2:4]
+        estados[estado] = estados.get(estado, 0) + 1
+
+    log.info(f"Arquivos Bronze encontrados: {len(arquivos)}")
+    for estado, qtd in sorted(estados.items()):
+        status = "completo" if qtd == 12 else f"parcial ({qtd}/12)"
+        log.info(f"  {estado}: {qtd} meses — {status}")
+
     return arquivos
-
-
-def read_bronze(spark: SparkSession, caminhos: list) -> DataFrame:
-    """Lê múltiplos arquivos parquet de uma vez."""
-    log.info(f"Lendo {len(caminhos)} arquivo(s) Bronze...")
-    try:
-        df = spark.read.parquet(*caminhos)
-        log.info(f"Bronze carregado — {df.count():,} registros, {len(df.columns)} colunas")
-        return df
-    except Exception as e:
-        log.error(f"Falha ao ler Bronze: {e}")
-        raise
 
 
 def cast_types(df: DataFrame) -> DataFrame:
@@ -152,13 +148,25 @@ def clean_data(df: DataFrame) -> tuple:
     )
 
     metricas["total_apos_limpeza"] = df.count()
-    metricas["percentual_retido"] = round(
+    metricas["percentual_retido"]  = round(
         metricas["total_apos_limpeza"] / total_original * 100, 2
     )
     return df, metricas
 
 
 def enrich_data(df: DataFrame) -> DataFrame:
+    # Deriva UF corretamente a partir dos 2 primeiros dígitos do código do município
+    uf_map = {
+        "11":"RO","12":"AC","13":"AM","14":"RR","15":"PA","16":"AP","17":"TO",
+        "21":"MA","22":"PI","23":"CE","24":"RN","25":"PB","26":"PE","27":"AL",
+        "28":"SE","29":"BA","31":"MG","32":"ES","33":"RJ","35":"SP",
+        "41":"PR","42":"SC","43":"RS","50":"MS","51":"MT","52":"GO","53":"DF"
+    }
+    mapping_expr = F.create_map([F.lit(x) for kv in uf_map.items() for x in kv])
+    df = df.withColumn("uf_sigla",
+        mapping_expr[F.substring(F.col("cod_municipio").cast("string"), 1, 2)]
+    )
+
     df = df.withColumn("sexo_desc",
         F.when(F.col("sexo") == 1, "Masculino")
          .when(F.col("sexo") == 3, "Feminino")
@@ -195,7 +203,7 @@ def select_silver_columns(df: DataFrame) -> DataFrame:
         F.col("N_AIH").alias("id_aih"),
         F.col("CNES").alias("cod_hospital"),
         F.col("cod_municipio"),
-        F.col("UF_ZI").alias("uf"),
+        F.col("uf_sigla").alias("uf"),
         F.col("dt_inter"),
         F.col("dt_saida"),
         F.col("ano"),
@@ -221,47 +229,43 @@ def print_quality_report(metricas: dict):
     print("\n" + "="*55)
     print("         RELATÓRIO DE QUALIDADE — SILVER")
     print("="*55)
-    print(f"  Registros originais       : {metricas['total_original']:>10,}")
-    print(f"  Removidos (duplicatas)    : {metricas['removidos_duplicatas']:>10,}")
-    print(f"  Removidos (sem CID)       : {metricas['removidos_sem_cid']:>10,}")
-    print(f"  Removidos (sem município) : {metricas['removidos_sem_municipio']:>10,}")
-    print(f"  Removidos (idade inválida): {metricas['removidos_idade_invalida']:>10,}")
-    print(f"  Removidos (dias inválidos): {metricas['removidos_dias_invalidos']:>10,}")
-    print(f"  Removidos (datas inválidas): {metricas['removidos_datas_invalidas']:>9,}")
+    print(f"  Registros originais        : {metricas['total_original']:>10,}")
+    print(f"  Removidos (duplicatas)     : {metricas['removidos_duplicatas']:>10,}")
+    print(f"  Removidos (sem CID)        : {metricas['removidos_sem_cid']:>10,}")
+    print(f"  Removidos (sem município)  : {metricas['removidos_sem_municipio']:>10,}")
+    print(f"  Removidos (idade inválida) : {metricas['removidos_idade_invalida']:>10,}")
+    print(f"  Removidos (dias inválidos) : {metricas['removidos_dias_invalidos']:>10,}")
+    print(f"  Removidos (datas inválidas): {metricas['removidos_datas_invalidas']:>10,}")
     print("-"*55)
-    print(f"  Registros retidos         : {metricas['total_apos_limpeza']:>10,}")
-    print(f"  Taxa de retenção          : {metricas['percentual_retido']:>9}%")
+    print(f"  Registros retidos          : {metricas['total_apos_limpeza']:>10,}")
+    print(f"  Taxa de retenção           : {metricas['percentual_retido']:>9}%")
     print("="*55 + "\n")
 
-    os.makedirs("logs", exist_ok=True)
-    import json
-    relatorio = {"timestamp": datetime.now().isoformat(), "metricas": metricas}
     with open("logs/quality_report.json", "w") as f:
-        json.dump(relatorio, f, indent=2, ensure_ascii=False)
-    log.info("Relatório salvo em logs/quality_report.json")
+        json.dump({
+            "timestamp": datetime.now().isoformat(),
+            "metricas": metricas
+        }, f, indent=2)
 
 
 def main():
-    log.info("=== Iniciando pipeline Bronze → Silver ===")
+    log.info("=== Iniciando pipeline Bronze → Silver (todos os estados) ===")
 
-    # ── Configuração ─────────────────────────────────────────────────────────
     PYSUS_PATH  = os.path.expanduser("~/pysus")
-    ESTADO      = "SP"
-    ANO         = 2023
-    SILVER_PATH = os.path.expanduser(
-        "~/tcc-sus-pipeline/data/silver/sih"
-    )
+    SILVER_PATH = os.path.expanduser("~/Projects/tcc-sus-pipeline/data/silver/sih")
 
     spark = create_spark_session()
     spark.sparkContext.setLogLevel("WARN")
 
-    # ── Descobre e lê todos os meses disponíveis ──────────────────────────────
-    arquivos = descobrir_arquivos_bronze(PYSUS_PATH, ESTADO, ANO)
+    arquivos = descobrir_todos_arquivos(PYSUS_PATH)
     if not arquivos:
         log.error("Nenhum arquivo Bronze encontrado!")
         sys.exit(1)
 
-    df = read_bronze(spark, arquivos)
+    log.info(f"Lendo {len(arquivos)} arquivo(s)...")
+    df = spark.read.parquet(*arquivos)
+    log.info(f"Bronze carregado — {df.count():,} registros")
+
     df = cast_types(df)
     df, metricas = clean_data(df)
     df = enrich_data(df)
@@ -269,21 +273,23 @@ def main():
 
     print_quality_report(metricas)
 
-    # Preview
-    print(" Distribuição ICSAP (ano completo):")
+    # Preview por estado
+    print("📊 Registros por estado (Silver):")
+    df.groupBy("uf").count() \
+        .orderBy(F.col("count").desc()) \
+        .show(30, truncate=False)
+
+    print("📊 Distribuição ICSAP:")
     df.groupBy("is_icsap").count() \
         .withColumn("pct", F.round(F.col("count") / df.count() * 100, 2)) \
         .orderBy("is_icsap").show()
 
-    print(" Internações por mês:")
-    df.groupBy("mes").count() \
-        .orderBy("mes").show(12)
-
-    # Salva particionado por ano/mes/uf
     log.info(f"Salvando Silver em: {SILVER_PATH}")
-    df.write \
+    # Reduz para 54 partições antes de salvar (2 por estado)
+    # Evita gerar dezenas de milhares de arquivos pequenos
+    df.coalesce(54).write \
         .mode("overwrite") \
-        .partitionBy("ano", "mes", "uf") \
+        .partitionBy("uf") \
         .parquet(SILVER_PATH)
 
     log.info("=== Pipeline Bronze → Silver concluído ===")
