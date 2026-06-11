@@ -63,18 +63,18 @@ def create_spark_session() -> SparkSession:
         .getOrCreate()
 
 
-def descobrir_todos_arquivos(pysus_path: str) -> list:
-    """Descobre todos os arquivos Bronze disponíveis."""
-    padrao  = os.path.join(pysus_path, "RD*.parquet")
-    arquivos = sorted(glob.glob(padrao))
+def descobrir_todos_arquivos(pysus_path: str, ano: int) -> list:
+    """Descobre todos os arquivos Bronze disponíveis para o ano."""
+    ano_curto = str(ano)[2:]
+    padrao    = os.path.join(pysus_path, f"RD*{ano_curto}*.parquet")
+    arquivos  = sorted(glob.glob(padrao))
 
-    # Agrupa por estado para log informativo
     estados = {}
     for arq in arquivos:
         estado = os.path.basename(arq)[2:4]
         estados[estado] = estados.get(estado, 0) + 1
 
-    log.info(f"Arquivos Bronze encontrados: {len(arquivos)}")
+    log.info(f"Arquivos Bronze encontrados para {ano}: {len(arquivos)}")
     for estado, qtd in sorted(estados.items()):
         status = "completo" if qtd == 12 else f"parcial ({qtd}/12)"
         log.info(f"  {estado}: {qtd} meses — {status}")
@@ -251,13 +251,17 @@ def print_quality_report(metricas: dict):
 def main():
     log.info("=== Iniciando pipeline Bronze → Silver (todos os estados) ===")
 
+    import sys
+    ANO         = int(sys.argv[1]) if len(sys.argv) > 1 else 2023
     PYSUS_PATH  = os.path.expanduser("~/pysus")
-    SILVER_PATH = os.path.expanduser("~/Projects/tcc-sus-pipeline/data/silver/sih")
+    SILVER_PATH = os.path.expanduser(
+        f"~/Projects/tcc-sus-pipeline/data/silver/sih/{ANO}"
+    )
 
     spark = create_spark_session()
     spark.sparkContext.setLogLevel("WARN")
 
-    arquivos = descobrir_todos_arquivos(PYSUS_PATH)
+    arquivos = descobrir_todos_arquivos(PYSUS_PATH, ANO)
     if not arquivos:
         log.error("Nenhum arquivo Bronze encontrado!")
         sys.exit(1)

@@ -113,8 +113,10 @@ def print_resumo_nacional(df_estado):
 def main():
     log.info("=== Iniciando pipeline Silver → Gold (Brasil 2023) ===")
 
-    SILVER_PATH = os.path.expanduser("~/Projects/tcc-sus-pipeline/data/silver/sih")
-    GOLD_BASE   = os.path.expanduser("~/Projects/tcc-sus-pipeline/data/gold")
+    import sys
+    ANO         = int(sys.argv[1]) if len(sys.argv) > 1 else 2023
+    SILVER_PATH = os.path.expanduser(f"~/Projects/tcc-sus-pipeline/data/silver/sih/{ANO}")
+    GOLD_BASE   = os.path.expanduser(f"~/Projects/tcc-sus-pipeline/data/gold/{ANO}")
 
     spark = create_spark_session()
     spark.sparkContext.setLogLevel("WARN")
