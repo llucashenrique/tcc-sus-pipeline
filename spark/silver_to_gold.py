@@ -99,9 +99,9 @@ def save_gold(df, path, name):
     return count
 
 
-def print_resumo_nacional(df_estado):
+def print_resumo_nacional(df_estado, ano=2023):
     print("\n" + "="*60)
-    print("   RESUMO NACIONAL — BRASIL 2023")
+    print(f"   RESUMO NACIONAL — BRASIL {ano}")
     print("="*60)
     print("\n📊 Taxa ICSAP por estado (ranking):")
     df_estado.select(
@@ -111,10 +111,9 @@ def print_resumo_nacional(df_estado):
 
 
 def main():
-    log.info("=== Iniciando pipeline Silver → Gold (Brasil 2023) ===")
-
     import sys
     ANO         = int(sys.argv[1]) if len(sys.argv) > 1 else 2023
+    log.info(f"=== Iniciando pipeline Silver → Gold (Brasil {ANO}) ===")
     SILVER_PATH = os.path.expanduser(f"~/Projects/tcc-sus-pipeline/data/silver/sih/{ANO}")
     GOLD_BASE   = os.path.expanduser(f"~/Projects/tcc-sus-pipeline/data/gold/{ANO}")
 
@@ -128,7 +127,7 @@ def main():
     df_demografico = build_gold_perfil_demografico(df)
     df_estado      = build_gold_resumo_estado(df)
 
-    print_resumo_nacional(df_estado)
+    print_resumo_nacional(df_estado, ANO)
 
     save_gold(df_municipio,   f"{GOLD_BASE}/indicadores_municipio",  "indicadores_municipio")
     save_gold(df_cid,         f"{GOLD_BASE}/serie_temporal_cid",     "serie_temporal_cid")

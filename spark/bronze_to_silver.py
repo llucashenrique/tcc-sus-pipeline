@@ -66,7 +66,7 @@ def create_spark_session() -> SparkSession:
 def descobrir_todos_arquivos(pysus_path: str, ano: int) -> list:
     """Descobre todos os arquivos Bronze disponíveis para o ano."""
     ano_curto = str(ano)[2:]
-    padrao    = os.path.join(pysus_path, f"RD*{ano_curto}*.parquet")
+    padrao    = os.path.join(pysus_path, f"RD??{ano_curto}??.parquet")
     arquivos  = sorted(glob.glob(padrao))
 
     estados = {}
